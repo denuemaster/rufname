@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Rufname: Alexa-Geräte verwalten</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="ring" id="ring" viewBox="0 0 48 48" aria-hidden="true">
+        <circle class="ring-track" cx="24" cy="24" r="20"/>
+        <circle class="ring-light" cx="24" cy="24" r="20" pathLength="100"/>
+      </svg>
+      <div>
+        <h1>Rufname</h1>
+        <p id="connection" role="status">Verbindung wird geprüft</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="reload" hidden>Neu laden</button>
+      <button type="button" id="export" hidden>CSV exportieren</button>
+      <button type="button" id="import" hidden>CSV importieren</button>
+      <button type="button" id="logout" class="quiet" hidden>Abmelden</button>
+      <input type="file" id="file" accept=".csv,text/csv,text/plain" hidden>
+    </div>
+  </header>
+
+  <div id="notice" class="notice" role="alert" hidden>
+    <div id="notice-text"></div>
+    <button type="button" class="quiet" id="notice-close">Schließen</button>
+  </div>
+
+  <main id="setup" class="setup" hidden>
+    <section>
+      <h2>Mit Amazon verbinden</h2>
+      <p>Du meldest dich auf der echten Amazon-Seite an, auch mit Zwei-Faktor-Code. Dein Passwort läuft dabei nur über diesen Computer zu Amazon und wird nicht gespeichert, die fertige Anmeldung schon.</p>
+      <p><button type="button" class="primary" id="login-start">Bei Amazon anmelden</button></p>
+      <div id="login-wait" hidden>
+        <p>Die Anmeldung ist in einem neuen Tab offen. Sobald Amazon dich durchlässt, geht es hier von allein weiter.</p>
+        <p class="row"><a id="login-link" target="_blank" rel="noopener">Tab noch einmal öffnen</a> <button type="button" class="quiet" id="login-cancel">Abbrechen</button></p>
+      </div>
+      <p class="hint">Amazon führt die App danach als Gerät „Rufname“ in deinem Konto. Dort kannst du sie jederzeit abmelden.</p>
+    </section>
+    <section>
+      <details id="cookie-box">
+        <summary>Stattdessen einen Cookie einfügen</summary>
+        <p>Für den Fall, dass Amazon die Anmeldung mit Captchas blockiert.</p>
+        <ol>
+          <li>Melde dich im Browser bei <a id="cookie-page" target="_blank" rel="noopener">alexa.amazon.de</a> an.</li>
+          <li>Öffne die Entwicklertools (F12 oder ⌥⌘I), dann den Tab „Netzwerk“, und lade die Seite neu.</li>
+          <li>Klicke die oberste Anfrage an und kopiere unter „Anfrage-Header“ den ganzen Wert von <code>Cookie</code>.</li>
+        </ol>
+        <form id="cookie-form">
+          <label for="cookie">Cookie</label>
+          <textarea id="cookie" rows="5" autocomplete="off" spellcheck="false" placeholder="session-id=…; ubid-acbde=…; at-acbde=…"></textarea>
+          <label for="csrf">CSRF-Token (nur nötig, wenn er nicht automatisch gefunden wird)</label>
+          <input id="csrf" autocomplete="off" spellcheck="false">
+          <button type="submit">Mit Cookie verbinden</button>
+        </form>
+        <p class="hint">Ein Cookie ist so viel wert wie dein Passwort. Er bleibt auf diesem Computer und geht nur an Amazon. Anders als die Anmeldung oben läuft er nach einiger Zeit ab.</p>
+      </details>
+    </section>
+  </main>
+
+  <main id="work" hidden>
+    <div class="filters">
+      <label class="grow">Suchen<input type="search" id="search" placeholder="Name, Hersteller oder Raum"></label>
+      <label>Typ<select id="filter-type"></select></label>
+      <label>Raum<select id="filter-room"></select></label>
+      <label>Anzeigen<select id="filter-state">
+        <option value="">Alle Geräte</option>
+        <option value="changed">Nur geänderte</option>
+        <option value="problem">Nur mit Fehler oder Hinweis</option>
+      </select></label>
+      <p id="count" role="status"></p>
+    </div>
+
+    <form id="bulk" class="bulk" hidden>
+      <strong id="bulk-count"></strong>
+      <label>Typ<select id="bulk-type"></select></label>
+      <label>Raum<select id="bulk-room"></select></label>
+      <span class="pair">
+        <label>Im Namen ersetzen<input id="bulk-find" placeholder="Suchen" autocomplete="off"></label>
+        <label>durch<input id="bulk-replace" placeholder="leer = entfernen" autocomplete="off"></label>
+        <button type="button" id="bulk-apply">Ersetzen</button>
+      </span>
+      <span class="pair">
+        <label>Vor den Namen setzen<input id="bulk-prefix" placeholder="z. B. Küche" autocomplete="off"></label>
+        <button type="button" id="bulk-prefix-apply">Voranstellen</button>
+      </span>
+      <button type="button" class="quiet" id="bulk-reset">Auswahl zurücksetzen</button>
+    </form>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="c-check"><input type="checkbox" id="check-all" aria-label="Alle angezeigten Geräte auswählen"></th>
+            <th class="c-old" data-sort="name"><button type="button">Aktueller Name</button></th>
+            <th class="c-new">Neuer Name</th>
+            <th class="c-type" data-sort="type"><button type="button">Typ, Hersteller</button></th>
+            <th class="c-room" data-sort="room"><button type="button">Aktueller Raum</button></th>
+            <th class="c-newroom">Neuer Raum</th>
+            <th class="c-status">Status</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="empty" class="empty" hidden></p>
+    </div>
+  </main>
+
+  <footer id="savebar" class="savebar" hidden>
+    <div class="savebar-text">
+      <strong id="save-title"></strong>
+      <span id="save-sub"></span>
+      <progress id="progress" max="1" value="0" aria-label="Fortschritt beim Speichern" hidden></progress>
+    </div>
+    <button type="button" class="quiet" id="discard">Alle verwerfen</button>
+    <button type="button" class="quiet" id="cancel" hidden>Abbrechen</button>
+    <button type="button" class="primary" id="save">Alle Änderungen speichern</button>
+  </footer>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2>Änderungen an Alexa senden?</h2>
+      <div id="confirm-body"></div>
+      <div class="dialog-actions">
+        <button value="no" class="quiet">Zurück</button>
+        <button value="yes" class="primary">Alle Änderungen speichern</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="room-dialog">
+    <form method="dialog">
+      <h2>Neuer Raum</h2>
+      <label for="room-name">Name</label>
+      <input id="room-name" maxlength="100" autocomplete="off">
+      <p class="hint">Alexa legt den Raum beim Speichern an.</p>
+      <div class="dialog-actions">
+        <button value="no" type="button" class="quiet" id="room-no">Zurück</button>
+        <button value="yes" class="primary">Raum verwenden</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
