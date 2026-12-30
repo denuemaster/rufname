@@ -1,9 +1,32 @@
 import {
-  CHANGEABLE_TYPES, canChangeType, compare, defaultLeave, devicesToCsv, importCsv, planChange, roomsByDevice, speakableSuggestion, typeLabel,
+  CHANGEABLE_TYPES, canChangeType, compare, defaultLeave, devicesToCsv, importCsv, planChange, roomsByDevice, speakableSuggestion,
 } from './model.js';
+import { pickLang, t as translate, typeLabel as labelIn } from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'rufname-entwurf';
+const LANG_STORE = 'rufname-sprache';
+
+// --- Sprache ------------------------------------------------------------------
+/** Erst die im Umschalter gewählte Sprache, sonst die des Browsers. */
+let lang = (() => {
+  try { return localStorage.getItem(LANG_STORE); } catch { return null; }
+})() || pickLang(...(navigator.languages || []), navigator.language);
+const t = (key, params) => translate(lang, key, params);
+const typeLabel = (d) => labelIn(d, lang);
+
+/** Füllt die festen Texte der Seite. Platzhalter wie {link} nehmen das Element mit data-slot="link" auf. */
+function applyStaticTexts() {
+  document.documentElement.lang = lang;
+  document.title = t('ui.title');
+  for (const node of document.querySelectorAll('[data-i18n]')) {
+    node.slots ||= Object.fromEntries([...node.querySelectorAll('[data-slot]')].map((s) => [s.dataset.slot, s]));
+    const parts = t(node.dataset.i18n).split(/\{(\w+)\}/);
+    node.replaceChildren(...parts.map((part, i) => (i % 2 ? node.slots[part] || '' : part)));
+  }
+  for (const node of document.querySelectorAll('[data-i18n-placeholder]')) node.placeholder = t(node.dataset.i18nPlaceholder);
+  for (const node of document.querySelectorAll('[data-i18n-aria]')) node.setAttribute('aria-label', t(node.dataset.i18nAria));
+}
 const state = {
   status: { state: 'connecting' }, devices: [], groups: [], rooms: new Map(),
   edits: new Map(), results: {}, selected: new Set(), newRooms: new Set(),
@@ -12,27 +35,28 @@ const state = {
 const rowRefs = new Map();
 
 // --- Hilfen -----------------------------------------------------------------
-function el(tag, props = {}, ...children) {
+function el(tag, { dataset = {}, ...props } = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
+  Object.assign(node.dataset, dataset);
   node.append(...children.filter((c) => c != null));
   return node;
 }
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const currentRooms = (id) => state.rooms.get(id) || [];
 const planFor = (d) => planChange(d, state.edits.get(d.id), currentRooms(d.id));
 const allPlans = () => state.devices.map(planFor).filter(Boolean);
 const saving = () => Boolean(state.job?.running);
 
 async function api(path, body) {
-  const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const headers = { 'X-Rufname-Lang': lang };
+  const options = body === undefined ? { headers } : { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   let res;
   try {
     res = await fetch(`/api${path}`, options);
   } catch {
-    throw new Error('Rufname läuft nicht mehr. Starte das Programm neu und lade diese Seite.');
+    throw new Error(t('net.down'));
   }
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(json.error || `Fehler ${res.status}`), { code: json.code });
+  if (!res.ok) throw Object.assign(new Error(json.error || t('net.status', { status: res.status })), { code: json.code });
   return json;
 }
 
@@ -66,12 +90,12 @@ function renderConnection() {
   const s = state.status;
   const connected = s.state === 'connected';
   const texts = {
-    connecting: 'Verbindung wird geprüft',
-    login: 'Warte auf deine Anmeldung bei Amazon',
-    disconnected: 'Nicht verbunden',
-    connected: s.demo ? 'Demo mit erfundenen Geräten' : `Verbunden mit ${s.amazonPage}`,
+    connecting: t('conn.connecting'),
+    login: t('conn.login'),
+    disconnected: t('conn.disconnected'),
+    connected: s.demo ? t('conn.demo') : t('conn.connected', { page: s.amazonPage }),
   };
-  $('connection').textContent = state.loading ? 'Geräte werden geladen' : texts[s.state];
+  $('connection').textContent = state.loading ? t('conn.loading') : texts[s.state];
   for (const id of ['reload', 'export', 'import']) { $(id).hidden = !connected; $(id).disabled = saving() || state.loading || !state.loaded; }
   $('reload').disabled = saving() || state.loading;
   $('logout').hidden = !connected || s.demo;
@@ -136,7 +160,7 @@ async function loadDevices() {
       if (!devices.some((d) => d.id === id)) state.edits.delete(id);
     }
     state.newRooms = new Set([...state.edits.values()].filter((e) => e.room?.startsWith('new:')).map((e) => e.room.slice(4)));
-    if (incomplete) notify('Amazon hat nicht alle Räume geliefert. Lade die Liste neu, bevor du Räume änderst.');
+    if (incomplete) notify(t('devices.incomplete'));
     renderAll();
   } catch (err) {
     if (err.code === 'unauthorized') state.status = { ...state.status, state: 'disconnected' };
@@ -155,15 +179,15 @@ function fillSelect(select, options, value = select.value) {
 const typeChoices = () => CHANGEABLE_TYPES.map((t) => [t, typeLabel({ category: t })]).sort((a, b) => compare(a[1], b[1]));
 const roomOptions = () => [
   ...state.groups.map((g) => [`id:${g.id}`, g.name]),
-  ...[...state.newRooms].sort(compare).map((n) => [`new:${n}`, `${n} (neu)`]),
+  ...[...state.newRooms].sort(compare).map((n) => [`new:${n}`, t('room.newSuffix', { name: n })]),
 ];
 
 function renderFilters() {
   const types = [...new Set(state.devices.map(typeLabel))].sort(compare);
-  fillSelect($('filter-type'), [['', 'Alle Typen'], ...types.map((t) => [t, t])]);
-  fillSelect($('filter-room'), [['', 'Alle Räume'], ['none', 'Ohne Raum'], ...state.groups.map((g) => [g.id, g.name])]);
-  fillSelect($('bulk-type'), [['', 'Typ wählen'], ...typeChoices()], '');
-  fillSelect($('bulk-room'), [['', 'Raum wählen'], ...roomOptions(), ['+', 'Neuer Raum …'], ['none', 'Aus allen Räumen entfernen']], '');
+  fillSelect($('filter-type'), [['', t('filter.allTypes')], ...types.map((label) => [label, label])]);
+  fillSelect($('filter-room'), [['', t('filter.allRooms')], ['none', t('filter.noRoom')], ...state.groups.map((g) => [g.id, g.name])]);
+  fillSelect($('bulk-type'), [['', t('bulk.chooseType')], ...typeChoices()], '');
+  fillSelect($('bulk-room'), [['', t('bulk.chooseRoom')], ...roomOptions(), ['+', t('room.new')], ['none', t('room.removeAll')]], '');
 }
 
 const hasProblem = (id) => ['failed', 'partial', 'skipped', 'unconfirmed'].includes(state.results[id]?.status);
@@ -199,12 +223,12 @@ function setEdit(id, patch) {
 
 function buildRow(d) {
   const refs = {};
-  refs.check = el('input', { type: 'checkbox', ariaLabel: `${d.name} auswählen` });
+  refs.check = el('input', { type: 'checkbox', ariaLabel: t('row.select', { name: d.name }) });
   refs.check.addEventListener('change', () => {
     state.selected[refs.check.checked ? 'add' : 'delete'](d.id);
     renderBulk();
   });
-  refs.name = el('input', { type: 'text', maxLength: 100, autocomplete: 'off', spellcheck: false, ariaLabel: `Neuer Name für ${d.name}` });
+  refs.name = el('input', { type: 'text', maxLength: 100, autocomplete: 'off', spellcheck: false, ariaLabel: t('row.newName', { name: d.name }) });
   refs.name.addEventListener('input', () => {
     setEdit(d.id, { name: refs.name.value.trim() ? refs.name.value : undefined });
     updateRow(d);
@@ -223,23 +247,23 @@ function buildRow(d) {
     next?.select();
   });
   if (canChangeType(d)) {
-    refs.type = el('select', { ariaLabel: `Typ von ${d.name}` });
+    refs.type = el('select', { ariaLabel: t('row.type', { name: d.name }) });
     const choices = typeChoices();
     if (!CHANGEABLE_TYPES.includes(d.category)) choices.unshift([d.category, typeLabel(d)]);
     fillSelect(refs.type, choices, d.category);
     refs.type.addEventListener('change', () => { setEdit(d.id, { type: refs.type.value }); updateRow(d); renderSavebar(); });
   }
   refs.tip = el('div', { className: 'tip', hidden: true });
-  refs.room = el('select', { ariaLabel: `Neuer Raum für ${d.name}` });
+  refs.room = el('select', { ariaLabel: t('row.newRoom', { name: d.name }) });
   refs.room.addEventListener('change', async () => {
     const value = await resolveRoom(refs.room.value);
     if (value !== null) setEdit(d.id, { room: value || undefined, leave: undefined });
     updateRow(d);
     renderSavebar();
   });
-  refs.leaveSelect = el('select', { ariaLabel: `Welchen Raum ${d.name} verlässt` });
+  refs.leaveSelect = el('select', { ariaLabel: t('row.leaveAria', { name: d.name }) });
   refs.leaveSelect.addEventListener('change', () => { setEdit(d.id, { leave: refs.leaveSelect.value }); updateRow(d); renderSavebar(); });
-  refs.leave = el('label', { className: 'leave', hidden: true }, 'Verlässt', refs.leaveSelect);
+  refs.leave = el('label', { className: 'leave', hidden: true }, t('row.leave'), refs.leaveSelect);
   refs.status = el('div', { className: 'status' });
 
   const rooms = currentRooms(d.id).map((g) => g.name).join(', ');
@@ -248,15 +272,14 @@ function buildRow(d) {
     el('td', { className: 'td-old' }, el('div', { className: 'stack' }, d.name)),
     el('td', { className: 'td-new' }, refs.name, refs.tip),
     el('td', { className: 'td-type' }, refs.type || null, el('div', { className: 'stack' }, refs.type ? null : typeLabel(d), el('small', {}, d.manufacturer || ''))),
-    el('td', { className: 'td-room' }, el('div', { className: 'stack' }, rooms || el('small', {}, 'Kein Raum'))),
+    el('td', { className: 'td-room' }, el('div', { className: 'stack', dataset: { label: t('th.room') } }, rooms || el('small', {}, t('row.noRoom')))),
     el('td', { className: 'td-newroom' }, refs.room, refs.leave),
     el('td', { className: 'td-status' }, refs.status));
   return refs;
 }
 
 const STATUS = {
-  waiting: ['idle', 'Wartet'], running: ['idle', 'Wird gespeichert'], ok: ['ok', 'Gespeichert'],
-  failed: ['failed', 'Fehler'], partial: ['failed', 'Teilweise gespeichert'], skipped: ['warn', 'Nicht gesendet'], unconfirmed: ['warn', 'Noch nicht bestätigt'],
+  waiting: 'idle', running: 'idle', ok: 'ok', failed: 'failed', partial: 'failed', skipped: 'warn', unconfirmed: 'warn',
 };
 
 function updateRow(d, forceName = false) {
@@ -278,7 +301,7 @@ function updateRow(d, forceName = false) {
     refs.type.disabled = locked;
   }
 
-  fillSelect(refs.room, [['', 'Unverändert'], ...roomOptions(), ['+', 'Neuer Raum …'], ...(current.length ? [['none', current.length > 1 ? 'Aus allen Räumen entfernen' : 'Aus Raum entfernen']] : [])], edit.room || '');
+  fillSelect(refs.room, [['', t('room.unchanged')], ...roomOptions(), ['+', t('room.new')], ...(current.length ? [['none', t(current.length > 1 ? 'room.removeAll' : 'room.remove')]] : [])], edit.room || '');
   refs.room.classList.toggle('edited', Boolean(plan && (plan.addTo || plan.createRoom || plan.removeFrom)));
   refs.room.disabled = locked;
 
@@ -286,14 +309,15 @@ function updateRow(d, forceName = false) {
   refs.leave.hidden = !edit.room || edit.room === 'none' || !others.length;
   if (!refs.leave.hidden) {
     const single = others.length === 1;
-    const options = [...(single ? [] : [['all', 'alle bisherigen']]), ...others.map((g) => [single ? 'all' : g.id, g.name]), ['none', 'keinen Raum']];
+    const options = [...(single ? [] : [['all', t('leave.all')]]), ...others.map((g) => [single ? 'all' : g.id, g.name]), ['none', t('leave.none')]];
     let value = edit.leave ?? defaultLeave(current);
     if (single && value === others[0].id) value = 'all';
     fillSelect(refs.leaveSelect, options, value);
     refs.leaveSelect.disabled = locked;
   }
 
-  const [cls, label] = result ? STATUS[result.status] : plan ? ['warn', 'Geändert'] : ['idle', d.disabled ? 'In Alexa deaktiviert' : ''];
+  const [cls, label] = result ? [STATUS[result.status], t(`status.${result.status}`)]
+    : plan ? ['warn', t('status.changed')] : ['idle', d.disabled ? t('status.disabled') : ''];
   refs.status.className = `status ${cls}`;
   refs.status.replaceChildren(label, ...(result?.message ? [el('small', {}, result.message)] : []));
   refs.row.className = ['failed', 'partial'].includes(result?.status) ? 'failed' : result?.status === 'running' ? 'running' : plan ? 'changed' : '';
@@ -313,12 +337,12 @@ function renderNameHints() {
     const suggestion = name && speakableSuggestion(name);
     refs.tip.hidden = true;
     if (suggestion) {
-      const take = el('button', { type: 'button', textContent: `„${suggestion}“ nehmen` });
+      const take = el('button', { type: 'button', textContent: t('hint.take', { name: suggestion }) });
       take.addEventListener('click', () => { setEdit(d.id, { name: suggestion }); updateRow(d, true); renderNameHints(); renderSavebar(); });
-      refs.tip.replaceChildren('Sonderzeichen lehnt Amazon meist ab. ', take);
+      refs.tip.replaceChildren(t('hint.special'), take);
       refs.tip.hidden = false;
     } else if (finals.get((name || d.name).toLowerCase()) > 1) {
-      refs.tip.replaceChildren('Name kommt mehrfach vor. Alexa fragt dann nach.');
+      refs.tip.replaceChildren(t('hint.duplicate'));
       refs.tip.hidden = false;
     }
   }
@@ -331,9 +355,9 @@ function renderTable() {
   $('rows').replaceChildren(...[...rowRefs.values()].map((r) => r.row));
   for (const d of list) updateRow(d);
   renderNameHints();
-  $('count').textContent = list.length === state.devices.length ? plural(list.length, 'Gerät', 'Geräte') : `${list.length} von ${state.devices.length} Geräten`;
+  $('count').textContent = list.length === state.devices.length ? t('count.all', { n: list.length }) : t('count.some', { n: list.length, total: state.devices.length });
   $('empty').hidden = list.length > 0;
-  $('empty').textContent = state.devices.length ? 'Kein Gerät passt zu diesen Filtern.' : 'In diesem Alexa-Konto gibt es noch keine Smart-Home-Geräte.';
+  $('empty').textContent = t(state.devices.length ? 'empty.filter' : 'empty.none');
   for (const th of document.querySelectorAll('th[data-sort]')) {
     if (th.dataset.sort === state.sort.key) th.setAttribute('aria-sort', state.sort.dir > 0 ? 'ascending' : 'descending');
     else th.removeAttribute('aria-sort');
@@ -354,7 +378,7 @@ const selectedVisible = () => state.devices.filter((d) => state.selected.has(d.i
 function renderBulk() {
   const chosen = selectedVisible().length;
   $('bulk').hidden = !chosen || saving();
-  $('bulk-count').textContent = `${chosen} ausgewählt`;
+  $('bulk-count').textContent = t('bulk.selected', { n: chosen });
   $('check-all').checked = chosen > 0 && chosen === rowRefs.size;
   $('check-all').indeterminate = chosen > 0 && chosen < rowRefs.size;
 }
@@ -405,20 +429,20 @@ function renderSavebar() {
   if (busy) {
     $('progress').max = job.total;
     $('progress').value = job.done;
-    $('save-title').textContent = `${job.done} von ${job.total} aktualisiert`;
-    $('save-sub').textContent = job.note || (job.phase === 'checking' ? 'Ergebnis wird bei Alexa geprüft' : job.current ? `Gerade: ${job.current}` : '');
+    $('save-title').textContent = t('save.progress', { done: job.done, total: job.total });
+    $('save-sub').textContent = job.note || (job.phase === 'checking' ? t('save.checking') : job.current ? t('save.current', { name: job.current }) : '');
   } else if (finished) {
     const counts = Object.values(job.items).reduce((acc, i) => ({ ...acc, [i.status]: (acc[i.status] || 0) + 1 }), {});
     const good = (counts.ok || 0) + (counts.unconfirmed || 0);
     const bad = job.total - good;
-    $('save-title').textContent = `${good} von ${job.total} gespeichert`;
-    $('save-sub').textContent = [bad ? `${plural(bad, 'Gerät', 'Geräte')} noch offen, Grund steht in der Zeile` : '', job.note].filter(Boolean).join('. ');
+    $('save-title').textContent = t('save.done', { good, total: job.total });
+    $('save-sub').textContent = [bad ? t('save.open', { n: bad }) : '', job.note].filter(Boolean).join('. ');
   } else {
     const names = plans.filter((p) => p.name).length;
     const types = plans.filter((p) => p.type).length;
     const rooms = plans.filter((p) => p.addTo || p.createRoom || p.removeFrom).length;
-    $('save-title').textContent = `${plural(plans.length, 'Gerät', 'Geräte')} geändert`;
-    $('save-sub').textContent = [names && plural(names, 'Name', 'Namen'), types && plural(types, 'Typ', 'Typen'), rooms && plural(rooms, 'Raum', 'Räume')].filter(Boolean).join(', ');
+    $('save-title').textContent = t('save.changed', { n: plans.length });
+    $('save-sub').textContent = [names && t('save.names', { n: names }), types && t('save.types', { n: types }), rooms && t('save.rooms', { n: rooms })].filter(Boolean).join(', ');
   }
   renderRing();
 }
@@ -434,15 +458,18 @@ async function save() {
   const fresh = [...new Set(plans.map((p) => p.createRoom).filter(Boolean))];
   const risky = names.filter((p) => speakableSuggestion(p.name));
   const items = [
-    names.length && `${plural(names.length, 'Gerät bekommt', 'Geräte bekommen')} einen neuen Namen.`,
-    types.length && `${plural(types.length, 'Gerät bekommt', 'Geräte bekommen')} einen anderen Typ.`,
-    moves.length && `${plural(moves.length, 'Gerät wechselt', 'Geräte wechseln')} den Raum.`,
-    fresh.length && `Neu angelegt: ${fresh.join(', ')}.`,
-    risky.length && `${plural(risky.length, 'Name enthält', 'Namen enthalten')} Sonderzeichen, die Amazon meist ablehnt.`,
+    names.length && t('confirm.names', { n: names.length }),
+    types.length && t('confirm.types', { n: types.length }),
+    moves.length && t('confirm.moves', { n: moves.length }),
+    fresh.length && t('confirm.fresh', { list: fresh.join(', ') }),
+    risky.length && t('confirm.risky', { n: risky.length }),
   ].filter(Boolean);
   $('confirm-body').replaceChildren(
     el('ul', {}, ...items.map((t) => el('li', {}, t))),
-    el('p', { className: 'hint' }, `Das dauert etwa ${seconds < 90 ? `${seconds} Sekunden` : `${Math.round(seconds / 60)} Minuten`}.${names.length ? ' Routinen, die ein Gerät beim alten Namen rufen, musst du selbst anpassen.' : ''}`));
+    el('p', { className: 'hint' }, [
+      seconds < 90 ? t('confirm.seconds', { n: seconds }) : t('confirm.minutes', { n: Math.round(seconds / 60) }),
+      names.length ? t('confirm.routines') : '',
+    ].filter(Boolean).join(' ')));
   const dialog = $('confirm');
   dialog.returnValue = 'no';
   dialog.showModal();
@@ -475,7 +502,7 @@ function followJob(initial) {
     renderSavebar();
   };
   show(initial);
-  const events = new EventSource('/api/jobs/events');
+  const events = new EventSource(`/api/jobs/events?lang=${lang}`);
   events.onmessage = async (e) => {
     const job = JSON.parse(e.data);
     if (job.running) { show(job); return; }
@@ -493,8 +520,8 @@ function followJob(initial) {
 
 // --- CSV --------------------------------------------------------------------------
 function exportCsv() {
-  const blob = new Blob([devicesToCsv(state.devices, state.groups, state.edits)], { type: 'text/csv;charset=utf-8' });
-  const link = el('a', { href: URL.createObjectURL(blob), download: `alexa-geraete-${new Date().toISOString().slice(0, 10)}.csv` });
+  const blob = new Blob([devicesToCsv(state.devices, state.groups, state.edits, lang)], { type: 'text/csv;charset=utf-8' });
+  const link = el('a', { href: URL.createObjectURL(blob), download: `${t('csv.file')}-${new Date().toISOString().slice(0, 10)}.csv` });
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 }
@@ -507,8 +534,8 @@ async function importFile(file) {
     text = new TextDecoder('windows-1252').decode(bytes); // so speichert Excel „CSV (Trennzeichen-getrennt)“
   }
   try {
-    if (text.startsWith('PK')) throw new Error('Das ist eine Excel-Arbeitsmappe. Speichere sie in Excel als „CSV UTF-8“ und importiere diese Datei.');
-    const { edits, problems, newRooms, rows } = importCsv(text, state.devices, state.groups);
+    if (text.startsWith('PK')) throw new Error(t('import.excel'));
+    const { edits, problems, newRooms, rows } = importCsv(text, state.devices, state.groups, lang);
     for (const n of newRooms) state.newRooms.add(n);
     for (const [id, edit] of edits) { state.edits.set(id, edit); delete state.results[id]; }
     if (state.job) state.job.dismissed = true;
@@ -516,8 +543,8 @@ async function importFile(file) {
     $('filter-state').value = edits.size ? 'changed' : '';
     renderAll();
     notify(edits.size
-      ? `${plural(edits.size, 'Änderung', 'Änderungen')} aus ${plural(rows, 'Zeile', 'Zeilen')} übernommen. Noch ist nichts an Alexa gesendet.`
-      : 'In der Datei steht nichts, was vom aktuellen Stand abweicht.', { list: problems });
+      ? t('import.done', { changes: t('import.changes', { n: edits.size }), rows: t('import.rows', { n: rows }) })
+      : t('import.nothing'), { list: problems });
   } catch (err) {
     notify(err.message, { error: true });
   }
@@ -598,7 +625,7 @@ $('bulk-type').addEventListener('change', () => {
   const chosen = selectedVisible();
   const fitting = chosen.filter(canChangeType);
   if (type) for (const d of fitting) setEdit(d.id, { type });
-  notify(type && fitting.length < chosen.length ? `${plural(chosen.length - fitting.length, 'Gerät', 'Geräte')} übersprungen: Sensoren, Heizungen, Rollos und Ähnliches lassen sich bei Alexa nicht umstellen.` : '');
+  notify(type && fitting.length < chosen.length ? t('bulk.skipped', { n: chosen.length - fitting.length }) : '');
   afterBulk();
 });
 $('bulk-apply').addEventListener('click', () => {
@@ -611,7 +638,7 @@ $('bulk-apply').addEventListener('click', () => {
     const after = before.replace(pattern, () => $('bulk-replace').value).replace(/\s+/g, ' ').trim();
     if (after && after !== before) { setEdit(d.id, { name: after.slice(0, 100) }); hits += 1; }
   }
-  notify(hits ? '' : `„${find}“ kommt in keinem der ausgewählten Namen vor.`);
+  notify(hits ? '' : t('bulk.noHit', { find }));
   afterBulk();
 });
 $('bulk-prefix-apply').addEventListener('click', () => {
@@ -636,5 +663,19 @@ $('discard').addEventListener('click', () => {
 $('save').addEventListener('click', save);
 $('cancel').addEventListener('click', guarded(() => api('/jobs/cancel', {})));
 $('room-no').addEventListener('click', () => $('room-dialog').close('no'));
+$('lang').addEventListener('click', async () => {
+  lang = lang === 'de' ? 'en' : 'de';
+  try { localStorage.setItem(LANG_STORE, lang); } catch { /* gilt dann nur bis zum Neuladen */ }
+  applyStaticTexts();
+  notify('');
+  if (state.loaded) renderAll();
+  // Meldungen des Servers in der neuen Sprache holen.
+  await guarded(refreshStatus)();
+  if (state.job && !state.job.running) {
+    const job = (await api('/status').catch(() => ({}))).job;
+    if (job) { state.job = { ...job, dismissed: state.job.dismissed }; state.results = { ...job.items }; renderAll(); }
+  }
+});
 
+applyStaticTexts();
 guarded(refreshStatus)().finally(poll);

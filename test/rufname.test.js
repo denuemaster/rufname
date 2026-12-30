@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { AlexaClient } from '../lib/alexa.js';
 import { createDemoAmazon } from '../lib/demo.js';
-import { SaveJob, validateChanges } from '../lib/jobs.js';
+import { SaveJob, localizeState, validateChanges } from '../lib/jobs.js';
 import { parseCookieInput } from '../lib/session.js';
 import { createApp } from '../server.js';
 import { devicesToCsv, importCsv, planChange, roomsByDevice, speakableSuggestion } from '../public/model.js';
+import { MESSAGES, localize, pickLang, t } from '../public/i18n.js';
 
-async function setup(options = {}) {
+async function setup(options = {}, lang = 'de') {
   const amazon = createDemoAmazon({ latency: 0 });
   const client = new AlexaClient({ cookie: 'c=1', csrf: 'x', amazonPage: 'amazon.de' }, { transport: amazon.transport, retryDelays: [1, 1], ...options });
   await client.connect();
@@ -21,7 +22,7 @@ async function setup(options = {}) {
   const save = async (changes) => {
     const job = new SaveJob(client, validateChanges(changes, devices, groups), groups, { delayMs: 0, verifyDelays: [0, 0] });
     await job.run();
-    return job.state;
+    return localizeState(job.state, lang);
   };
   return { amazon, client, devices, groups, find, room, save };
 }
@@ -180,14 +181,14 @@ test('Cookie-Eingabe: Header, Export-JSON und verständliche Fehler', () => {
   assert.throws(() => parseCookieInput('hallo'), /kein gültiger/);
 });
 
-test('Server: Demo-Ablauf über HTTP, fremde Seiten werden abgewiesen', async (t) => {
+test('Server: Demo-Ablauf über HTTP, fremde Seiten werden abgewiesen', async (tt) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rufname-'));
   const root = path.resolve(import.meta.dirname ?? '.', '..');
   const { app, restore } = createApp({ demo: true, root, dataDir, allowedHosts: [], password: '', amazonPage: 'amazon.de', delayMs: 0, loopback: true });
   await restore();
   const server = app.listen(0, '127.0.0.1');
   await new Promise((r) => { server.once('listening', r); });
-  t.after(() => server.close());
+  tt.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
   const post = (url, body, headers = {}) => fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
 
@@ -201,4 +202,46 @@ test('Server: Demo-Ablauf über HTTP, fremde Seiten werden abgewiesen', async (t
   const last = JSON.parse(events.at(-1).slice(6));
   assert.equal(last.running, false);
   assert.equal(last.items[devices[0].id].status, 'ok');
+
+  // Fehler kommen in der Sprache des Browsers an.
+  const en = await post('/api/jobs', { changes: [{ id: devices[1].id, name: ' ' }] }, { 'X-Rufname-Lang': 'en' });
+  assert.equal((await en.json()).error, 'The new name can’t be empty.');
+  const de = await post('/api/jobs', { changes: [{ id: devices[1].id, name: ' ' }] }, { 'Accept-Language': 'de-DE,de;q=0.9' });
+  assert.equal((await de.json()).error, 'Der neue Name darf nicht leer sein.');
+});
+
+test('Texte: beide Sprachen vollständig, jeder Schlüssel der Seite vorhanden', () => {
+  const keys = (lang) => Object.keys(MESSAGES[lang]).sort();
+  assert.deepEqual(keys('en'), keys('de'));
+  assert.deepEqual(Object.keys(MESSAGES.en.types).sort(), Object.keys(MESSAGES.de.types).sort());
+  const root = path.resolve(import.meta.dirname ?? '.', '..');
+  const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+  for (const [, key] of html.matchAll(/data-i18n(?:-placeholder|-aria)?="([^"]+)"/g)) assert.ok(key in MESSAGES.de, key);
+  const code = ['server.js', 'lib/alexa.js', 'lib/jobs.js', 'lib/session.js', 'lib/login.js', 'public/app.js', 'public/model.js']
+    .map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+  for (const [, key] of code.matchAll(/['`]((?:e|srv|con|job|step|csv|cookie|login|conn|btn|filter|count|bulk|row|room|leave|status|hint|save|confirm|import|net|devices|ui)\.[a-zA-Z]+)['`]/g)) {
+    assert.ok(key in MESSAGES.de, key);
+  }
+  assert.equal(t('en', 'save.changed', { n: 1 }), '1 device changed');
+  assert.equal(t('de', 'save.changed', { n: 3 }), '3 Geräte geändert');
+  assert.equal(pickLang('fr-FR,de;q=0.8'), 'de');
+  assert.equal(pickLang('en_US.UTF-8'), 'en');
+  assert.equal(pickLang('ja'), 'en');
+});
+
+test('Englisch: Meldungen beim Speichern und CSV in beide Richtungen', async () => {
+  const { devices, groups, find, save } = await setup({}, 'en');
+  const d = find('Smart Plug 3');
+  const state = await save([{ id: d.id, name: 'Plug-3' }]);
+  assert.equal(state.items[d.id].message, 'Name: Amazon rejects the name “Plug-3”. It’s usually special characters: leave out hyphens, underscores and symbols.');
+
+  const csvEn = devicesToCsv(devices, groups, new Map(), 'en');
+  assert.match(csvEn, /^\ufeffID;Current name;New name;Type;New type;Manufacturer;Current room;New room;Leaves/);
+  assert.equal(importCsv(csvEn, devices, groups, 'de').edits.size, 0);
+  const edited = csvEn.replace(/;Smart Plug 3;Smart Plug 3;Plug;Plug;TP-Link;;;/, ';Smart Plug 3;Pump;Plug;Light;TP-Link;;(no room);all');
+  assert.deepEqual(importCsv(edited, devices, groups, 'de').edits.get(d.id), { name: 'Pump', type: 'LIGHT' });
+  const german = importCsv('Name;Neuer Typ\nAquarium;Licht\nHaustür;Licht', devices, groups, 'en');
+  assert.deepEqual(german.edits.get(find('Aquarium').id), { type: 'LIGHT' });
+  assert.equal(german.problems[0], 'Row 3: “Haustür” can’t become type “Licht”.');
+  assert.equal(localize('en', [{ key: 'step.type' }, ': ', 'raw']), 'Type: raw');
 });

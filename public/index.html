@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Rufname: Alexa-Geräte verwalten</title>
+  <title>Rufname</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <!-- Texte stehen in i18n.js: data-i18n füllt den Inhalt, data-i18n-placeholder und data-i18n-aria die Attribute. -->
   <header class="top">
     <div class="brand">
       <svg class="ring" id="ring" viewBox="0 0 48 48" aria-hidden="true">
@@ -18,95 +19,96 @@
       </svg>
       <div>
         <h1>Rufname</h1>
-        <p id="connection" role="status">Verbindung wird geprüft</p>
+        <p id="connection" role="status"></p>
       </div>
     </div>
     <div class="top-actions">
-      <button type="button" id="reload" hidden>Neu laden</button>
-      <button type="button" id="export" hidden>CSV exportieren</button>
-      <button type="button" id="import" hidden>CSV importieren</button>
-      <button type="button" id="logout" class="quiet" hidden>Abmelden</button>
+      <button type="button" id="reload" data-i18n="btn.reload" hidden></button>
+      <button type="button" id="export" data-i18n="btn.export" hidden></button>
+      <button type="button" id="import" data-i18n="btn.import" hidden></button>
+      <button type="button" id="logout" class="quiet" data-i18n="btn.logout" hidden></button>
+      <button type="button" id="lang" class="quiet" data-i18n="ui.otherLang" data-i18n-aria="ui.otherLangAria"></button>
       <input type="file" id="file" accept=".csv,text/csv,text/plain" hidden>
     </div>
   </header>
 
   <div id="notice" class="notice" role="alert" hidden>
     <div id="notice-text"></div>
-    <button type="button" class="quiet" id="notice-close">Schließen</button>
+    <button type="button" class="quiet" id="notice-close" data-i18n="btn.close"></button>
   </div>
 
   <main id="setup" class="setup" hidden>
     <section>
-      <h2>Mit Amazon verbinden</h2>
-      <p>Du meldest dich auf der echten Amazon-Seite an, auch mit Zwei-Faktor-Code. Dein Passwort läuft dabei nur über diesen Computer zu Amazon und wird nicht gespeichert, die fertige Anmeldung schon.</p>
-      <p><button type="button" class="primary" id="login-start">Bei Amazon anmelden</button></p>
+      <h2 data-i18n="setup.title"></h2>
+      <p data-i18n="setup.intro"></p>
+      <p><button type="button" class="primary" id="login-start" data-i18n="setup.start"></button></p>
       <div id="login-wait" hidden>
-        <p>Die Anmeldung ist in einem neuen Tab offen. Sobald Amazon dich durchlässt, geht es hier von allein weiter.</p>
-        <p class="row"><a id="login-link" target="_blank" rel="noopener">Tab noch einmal öffnen</a> <button type="button" class="quiet" id="login-cancel">Abbrechen</button></p>
+        <p data-i18n="setup.wait"></p>
+        <p class="row"><a id="login-link" target="_blank" rel="noopener" data-i18n="setup.reopen"></a> <button type="button" class="quiet" id="login-cancel" data-i18n="btn.cancel"></button></p>
       </div>
-      <p class="hint">Amazon führt die App danach als Gerät „Rufname“ in deinem Konto. Dort kannst du sie jederzeit abmelden.</p>
+      <p class="hint" data-i18n="setup.device"></p>
     </section>
     <section>
       <details id="cookie-box">
-        <summary>Stattdessen einen Cookie einfügen</summary>
-        <p>Für den Fall, dass Amazon die Anmeldung mit Captchas blockiert.</p>
+        <summary data-i18n="cookie.summary"></summary>
+        <p data-i18n="cookie.why"></p>
         <ol>
-          <li>Melde dich im Browser bei <a id="cookie-page" target="_blank" rel="noopener">alexa.amazon.de</a> an.</li>
-          <li>Öffne die Entwicklertools (F12 oder ⌥⌘I), dann den Tab „Netzwerk“, und lade die Seite neu.</li>
-          <li>Klicke die oberste Anfrage an und kopiere unter „Anfrage-Header“ den ganzen Wert von <code>Cookie</code>.</li>
+          <li data-i18n="cookie.step1"><a id="cookie-page" data-slot="link" target="_blank" rel="noopener"></a></li>
+          <li data-i18n="cookie.step2"></li>
+          <li data-i18n="cookie.step3"><code data-slot="cookie">Cookie</code></li>
         </ol>
         <form id="cookie-form">
-          <label for="cookie">Cookie</label>
+          <label for="cookie" data-i18n="cookie.label"></label>
           <textarea id="cookie" rows="5" autocomplete="off" spellcheck="false" placeholder="session-id=…; ubid-acbde=…; at-acbde=…"></textarea>
-          <label for="csrf">CSRF-Token (nur nötig, wenn er nicht automatisch gefunden wird)</label>
+          <label for="csrf" data-i18n="cookie.csrf"></label>
           <input id="csrf" autocomplete="off" spellcheck="false">
-          <button type="submit">Mit Cookie verbinden</button>
+          <button type="submit" data-i18n="cookie.submit"></button>
         </form>
-        <p class="hint">Ein Cookie ist so viel wert wie dein Passwort. Er bleibt auf diesem Computer und geht nur an Amazon. Anders als die Anmeldung oben läuft er nach einiger Zeit ab.</p>
+        <p class="hint" data-i18n="cookie.warn"></p>
       </details>
     </section>
   </main>
 
   <main id="work" hidden>
     <div class="filters">
-      <label class="grow">Suchen<input type="search" id="search" placeholder="Name, Hersteller oder Raum"></label>
-      <label>Typ<select id="filter-type"></select></label>
-      <label>Raum<select id="filter-room"></select></label>
-      <label>Anzeigen<select id="filter-state">
-        <option value="">Alle Geräte</option>
-        <option value="changed">Nur geänderte</option>
-        <option value="problem">Nur mit Fehler oder Hinweis</option>
+      <label class="grow"><span data-i18n="filter.search"></span><input type="search" id="search" data-i18n-placeholder="filter.searchPh"></label>
+      <label><span data-i18n="filter.type"></span><select id="filter-type"></select></label>
+      <label><span data-i18n="filter.room"></span><select id="filter-room"></select></label>
+      <label><span data-i18n="filter.show"></span><select id="filter-state">
+        <option value="" data-i18n="filter.all"></option>
+        <option value="changed" data-i18n="filter.changed"></option>
+        <option value="problem" data-i18n="filter.problem"></option>
       </select></label>
       <p id="count" role="status"></p>
     </div>
 
     <form id="bulk" class="bulk" hidden>
       <strong id="bulk-count"></strong>
-      <label>Typ<select id="bulk-type"></select></label>
-      <label>Raum<select id="bulk-room"></select></label>
+      <label><span data-i18n="filter.type"></span><select id="bulk-type"></select></label>
+      <label><span data-i18n="filter.room"></span><select id="bulk-room"></select></label>
       <span class="pair">
-        <label>Im Namen ersetzen<input id="bulk-find" placeholder="Suchen" autocomplete="off"></label>
-        <label>durch<input id="bulk-replace" placeholder="leer = entfernen" autocomplete="off"></label>
-        <button type="button" id="bulk-apply">Ersetzen</button>
+        <label><span data-i18n="bulk.find"></span><input id="bulk-find" data-i18n-placeholder="bulk.findPh" autocomplete="off"></label>
+        <label><span data-i18n="bulk.with"></span><input id="bulk-replace" data-i18n-placeholder="bulk.withPh" autocomplete="off"></label>
+        <button type="button" id="bulk-apply" data-i18n="bulk.replace"></button>
       </span>
       <span class="pair">
-        <label>Vor den Namen setzen<input id="bulk-prefix" placeholder="z. B. Küche" autocomplete="off"></label>
-        <button type="button" id="bulk-prefix-apply">Voranstellen</button>
+        <label><span data-i18n="bulk.prefix"></span><input id="bulk-prefix" data-i18n-placeholder="bulk.prefixPh" autocomplete="off"></label>
+        <button type="button" id="bulk-prefix-apply" data-i18n="bulk.prefixBtn"></button>
       </span>
-      <button type="button" class="quiet" id="bulk-reset">Auswahl zurücksetzen</button>
+      <button type="button" class="quiet" id="bulk-reset" data-i18n="bulk.reset"></button>
     </form>
 
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th class="c-check"><input type="checkbox" id="check-all" aria-label="Alle angezeigten Geräte auswählen"></th>
-            <th class="c-old" data-sort="name"><button type="button">Aktueller Name</button></th>
-            <th class="c-new">Neuer Name</th>
-            <th class="c-type" data-sort="type"><button type="button">Typ, Hersteller</button></th>
-            <th class="c-room" data-sort="room"><button type="button">Aktueller Raum</button></th>
-            <th class="c-newroom">Neuer Raum</th>
-            <th class="c-status">Status</th>
+            <th class="c-check"><input type="checkbox" id="check-all" data-i18n-aria="th.selectAll"></th>
+            <th class="c-old" data-sort="name"><button type="button" data-i18n="th.old"></button></th>
+            <th class="c-new" data-i18n="th.new"></th>
+            <th class="c-type" data-sort="type"><button type="button" data-i18n="th.type"></button></th>
+            <th class="c-room" data-sort="room"><button type="button" data-i18n="th.room"></button></th>
+            <th class="c-newroom" data-i18n="th.newRoom"></th>
+            <th class="c-status" data-i18n="th.status"></th>
           </tr>
         </thead>
         <tbody id="rows"></tbody>
@@ -119,32 +121,32 @@
     <div class="savebar-text">
       <strong id="save-title"></strong>
       <span id="save-sub"></span>
-      <progress id="progress" max="1" value="0" aria-label="Fortschritt beim Speichern" hidden></progress>
+      <progress id="progress" max="1" value="0" data-i18n-aria="save.progressAria" hidden></progress>
     </div>
-    <button type="button" class="quiet" id="discard">Alle verwerfen</button>
-    <button type="button" class="quiet" id="cancel" hidden>Abbrechen</button>
-    <button type="button" class="primary" id="save">Alle Änderungen speichern</button>
+    <button type="button" class="quiet" id="discard" data-i18n="save.discard"></button>
+    <button type="button" class="quiet" id="cancel" data-i18n="btn.cancel" hidden></button>
+    <button type="button" class="primary" id="save" data-i18n="save.save"></button>
   </footer>
 
   <dialog id="confirm">
     <form method="dialog">
-      <h2>Änderungen an Alexa senden?</h2>
+      <h2 data-i18n="confirm.title"></h2>
       <div id="confirm-body"></div>
       <div class="dialog-actions">
-        <button value="no" class="quiet">Zurück</button>
-        <button value="yes" class="primary">Alle Änderungen speichern</button>
+        <button value="no" class="quiet" data-i18n="btn.back"></button>
+        <button value="yes" class="primary" data-i18n="save.save"></button>
       </div>
     </form>
   </dialog>
   <dialog id="room-dialog">
     <form method="dialog">
-      <h2>Neuer Raum</h2>
-      <label for="room-name">Name</label>
+      <h2 data-i18n="roomDialog.title"></h2>
+      <label for="room-name" data-i18n="roomDialog.name"></label>
       <input id="room-name" maxlength="100" autocomplete="off">
-      <p class="hint">Alexa legt den Raum beim Speichern an.</p>
+      <p class="hint" data-i18n="roomDialog.hint"></p>
       <div class="dialog-actions">
-        <button value="no" type="button" class="quiet" id="room-no">Zurück</button>
-        <button value="yes" class="primary">Raum verwenden</button>
+        <button value="no" type="button" class="quiet" id="room-no" data-i18n="btn.back"></button>
+        <button value="yes" class="primary" data-i18n="roomDialog.use"></button>
       </div>
     </form>
   </dialog>

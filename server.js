@@ -8,17 +8,21 @@ import { config } from './lib/config.js';
 import { SessionStore, parseCookieInput } from './lib/session.js';
 import { AlexaClient } from './lib/alexa.js';
 import { ProxyLogin, refreshRegistration } from './lib/login.js';
-import { SaveJob, validateChanges } from './lib/jobs.js';
+import { SaveJob, localizeState, validateChanges } from './lib/jobs.js';
 import { createDemoAmazon } from './lib/demo.js';
 import { devicesToCsv } from './public/model.js';
+import { TextError, errorText, localize, pickLang, t } from './public/i18n.js';
 
 const REFRESH_AFTER = 4 * 24 * 60 * 60 * 1000;
 
 export function createApp(cfg = config) {
   const app = express();
+  const lang = cfg.lang || 'de';
+  /** Sprache des Browsers: vom Umschalter in Rufname, sonst aus den Browser-Einstellungen. */
+  const langOf = (req) => pickLang(req.get('x-rufname-lang'), req.query.lang, req.get('accept-language'));
   const store = new SessionStore(cfg.dataDir);
   const login = new ProxyLogin(cfg);
-  const demo = cfg.demo ? createDemoAmazon() : null;
+  const demo = cfg.demo ? createDemoAmazon({ lang }) : null;
   let client = null;
   let job = null;
   let connection = { state: 'disconnected', message: '' }; // disconnected | login | connecting | connected
@@ -37,7 +41,7 @@ export function createApp(cfg = config) {
     try {
       store.save(session);
     } catch (err) {
-      console.error(`Anmeldung konnte nicht gespeichert werden (${err.code}). Sie gilt, bis Rufname beendet wird.`);
+      console.error(t(lang, 'con.saveFailed', { code: err.code }));
     }
   }
 
@@ -66,7 +70,7 @@ export function createApp(cfg = config) {
       client = next;
       connection = { state: 'connected', message: '' };
     } catch (err) {
-      connection = { state: 'disconnected', message: err.message };
+      connection = { state: 'disconnected', message: errorText(err) };
       throw err;
     }
   }
@@ -96,22 +100,23 @@ export function createApp(cfg = config) {
       'Referrer-Policy': 'no-referrer',
       'Cache-Control': 'no-store',
     });
+    const say = (key) => t(langOf(req), key);
     const host = String(req.headers.host || '').toLowerCase();
     const name = host.replace(/:\d+$/, '');
     if (!localNames.includes(name) && !cfg.allowedHosts.includes(name)) {
-      return res.status(403).send('Dieser Hostname ist nicht freigegeben. Trage ihn in ALLOWED_HOSTS ein.');
+      return res.status(403).send(say('srv.host'));
     }
     if (cfg.password) {
       const given = Buffer.from(String(req.headers.authorization || '').replace(/^Basic /, ''), 'base64').toString().split(':').slice(1).join(':');
       const hash = (s) => crypto.createHash('sha256').update(s).digest();
       if (!crypto.timingSafeEqual(hash(given), hash(cfg.password))) {
-        return res.set('WWW-Authenticate', 'Basic realm="Rufname"').status(401).send('Passwort nötig.');
+        return res.set('WWW-Authenticate', 'Basic realm="Rufname"').status(401).send(say('srv.password'));
       }
     }
     if (!['GET', 'HEAD'].includes(req.method)) {
       const { origin } = req.headers;
       if ((origin && origin.replace(/^https?:\/\//, '') !== host) || !req.is('application/json')) {
-        return res.status(403).json({ error: 'Anfrage von einer fremden Seite abgelehnt.' });
+        return res.status(403).json({ error: say('srv.foreign') });
       }
     }
     return next();
@@ -120,52 +125,53 @@ export function createApp(cfg = config) {
   app.use(express.static(path.join(cfg.root, 'public')));
 
   const route = (handler) => (req, res) => Promise.resolve(handler(req, res)).catch((err) => {
-    if (err.code === 'unauthorized') connection = { state: 'disconnected', message: err.message };
+    if (err.code === 'unauthorized') connection = { state: 'disconnected', message: errorText(err) };
     if (err.detail) console.error(`[Alexa] ${err.message} – ${err.detail}`);
     const status = { unauthorized: 401, throttled: 429, network: 502, rejected: 502, unexpected: 502 }[err.code] || 400;
-    res.status(status).json({ error: err.message, code: err.code || 'invalid' });
+    res.status(status).json({ error: localize(langOf(req), errorText(err)), code: err.code || 'invalid' });
   });
   const needClient = () => {
-    if (!client || connection.state !== 'connected') throw Object.assign(new Error('Noch nicht mit Amazon verbunden.'), { code: 'unauthorized' });
+    if (!client || connection.state !== 'connected') throw new TextError('srv.notConnected', {}, 'unauthorized');
     return client;
   };
   const noJob = () => {
-    if (job?.state.running) throw new Error('Es wird gerade gespeichert. Warte, bis das fertig ist.');
+    if (job?.state.running) throw new TextError('srv.busy');
   };
 
-  const status = () => ({
+  const status = (l) => ({
     app: 'rufname',
     ...connection,
+    message: localize(l, connection.message),
     demo: Boolean(demo),
     amazonPage: client?.session.amazonPage || store.data?.amazonPage || cfg.amazonPage,
     renewable: Boolean(store.data?.registration),
     loginUrl: login.active?.url || null,
     delayMs: cfg.delayMs,
-    job: job?.state || null,
+    job: job ? localizeState(job.state, l) : null,
   });
 
   // --- API -----------------------------------------------------------------
-  app.get('/api/status', (req, res) => res.json(status()));
+  app.get('/api/status', (req, res) => res.json(status(langOf(req))));
 
   app.post('/api/login/start', route(async (req, res) => {
-    if (demo) throw new Error('Im Demo-Modus gibt es keine Anmeldung.');
+    if (demo) throw new TextError('srv.demoLogin');
     noJob();
     await login.start({
       onDone: (reg) => connect(fromRegistration(reg)).catch(() => {}),
-      onError: (err) => { connection = { state: 'disconnected', message: err.message }; },
+      onError: (err) => { connection = { state: 'disconnected', message: errorText(err) }; },
     });
     connection = { state: 'login', message: '' };
-    res.json(status());
+    res.json(status(langOf(req)));
   }));
 
   app.post('/api/login/cancel', route(async (req, res) => {
     await login.stop();
     if (connection.state === 'login') connection = { state: 'disconnected', message: '' };
-    res.json(status());
+    res.json(status(langOf(req)));
   }));
 
   app.post('/api/login/cookie', route(async (req, res) => {
-    if (demo) throw new Error('Im Demo-Modus gibt es keine Anmeldung.');
+    if (demo) throw new TextError('srv.demoLogin');
     noJob();
     const parsed = parseCookieInput(req.body.cookie, req.body.csrf);
     await login.stop();
@@ -176,7 +182,7 @@ export function createApp(cfg = config) {
       registration: parsed.registration,
       refreshedAt: Date.now(),
     });
-    res.json(status());
+    res.json(status(langOf(req)));
   }));
 
   app.post('/api/logout', route(async (req, res) => {
@@ -187,7 +193,7 @@ export function createApp(cfg = config) {
       client = null;
       connection = { state: 'disconnected', message: '' };
     }
-    res.json(status());
+    res.json(status(langOf(req)));
   }));
 
   const readAll = async () => {
@@ -201,12 +207,12 @@ export function createApp(cfg = config) {
     res.json({ devices: devices.map(({ echo, ...d }) => ({ ...d, isEcho: Boolean(echo) })), groups, incomplete });
   }));
 
-  function backup(devices, groups) {
+  function backup(devices, groups, l) {
     if (demo) return;
     const dir = path.join(cfg.dataDir, 'backups');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-    fs.writeFileSync(path.join(dir, `vor-speichern-${stamp}.csv`), devicesToCsv(devices, groups), { mode: 0o600 });
+    fs.writeFileSync(path.join(dir, `vor-speichern-${stamp}.csv`), devicesToCsv(devices, groups, new Map(), l), { mode: 0o600 });
     const old = fs.readdirSync(dir).filter((f) => f.endsWith('.csv')).sort().slice(0, -30);
     for (const f of old) fs.rmSync(path.join(dir, f), { force: true });
   }
@@ -214,15 +220,15 @@ export function createApp(cfg = config) {
   let starting = false;
   app.post('/api/jobs', route(async (req, res) => {
     noJob();
-    if (starting) throw new Error('Das Speichern startet bereits.');
+    if (starting) throw new TextError('srv.starting');
     starting = true;
     try {
       const { devices, groups } = await readAll();
       const changes = validateChanges(req.body.changes, devices, groups);
       try {
-        backup(devices, groups);
+        backup(devices, groups, langOf(req));
       } catch (err) {
-        throw new Error(err.code === 'ENOSPC' ? 'Die Festplatte ist voll, die Sicherung vor dem Speichern ging nicht. Es wurde nichts an Alexa gesendet.' : `Die Sicherung vor dem Speichern ging nicht (${err.code}). Es wurde nichts an Alexa gesendet.`);
+        throw err.code === 'ENOSPC' ? new TextError('srv.diskFull') : new TextError('srv.backupFailed', { code: err.code });
       }
       job = new SaveJob(client, changes, groups, { delayMs: cfg.delayMs });
       job.setMaxListeners(50);
@@ -230,18 +236,19 @@ export function createApp(cfg = config) {
     } finally {
       starting = false;
     }
-    res.status(202).json(job.state);
+    res.status(202).json(localizeState(job.state, langOf(req)));
   }));
 
   app.post('/api/jobs/cancel', route((req, res) => {
     if (job?.state.running) job.cancel();
-    res.json(job?.state || null);
+    res.json(job ? localizeState(job.state, langOf(req)) : null);
   }));
 
   app.get('/api/jobs/events', (req, res) => {
     res.set({ 'Content-Type': 'text/event-stream', Connection: 'keep-alive' });
     res.flushHeaders();
-    const send = (state) => res.write(`data: ${JSON.stringify(state)}\n\n`);
+    const l = langOf(req);
+    const send = (state) => res.write(`data: ${JSON.stringify(localizeState(state, l))}\n\n`);
     if (job) send(job.state);
     if (!job?.state.running) return res.end();
     const current = job;
@@ -257,9 +264,9 @@ export function createApp(cfg = config) {
     return undefined;
   });
 
-  app.use('/api', (req, res) => res.status(404).json({ error: 'Unbekannte Adresse.' }));
+  app.use('/api', (req, res) => res.status(404).json({ error: t(langOf(req), 'srv.unknown') }));
   app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
-    res.status(err.status || 500).json({ error: 'Die Anfrage war nicht lesbar.' });
+    res.status(err.status || 500).json({ error: t(langOf(req), 'srv.unreadable') });
   });
 
   return { app, restore, stop: () => login.stop(), demo };
@@ -273,7 +280,7 @@ function openBrowser(url) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   if (!config.loopback && !config.password && !config.demo) {
-    console.error('HOST macht die App im Netzwerk erreichbar. Setze dafür auch APP_PASSWORD, sonst könnte jeder dein Amazon-Konto steuern.');
+    console.error(t(config.lang, 'con.needPassword'));
     process.exit(1);
   }
   const { app, restore, stop } = createApp();
@@ -285,18 +292,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   const listen = (port, triesLeft) => {
     const url = `http://localhost:${port}`;
     const server = app.listen(port, config.host, () => {
-      console.log(`\n  Rufname läuft: ${url}${config.demo ? '  (Demo mit erfundenen Geräten)' : ''}\n  Beenden mit Strg+C\n`);
-      restore().catch((err) => console.error(`Gespeicherte Anmeldung nicht nutzbar: ${err.message}`));
+      const say = (key, params) => t(config.lang, key, params);
+      console.log(`\n  ${say('con.running', { url })}${config.demo ? `  ${say('con.demo')}` : ''}\n  ${say('con.quit')}\n`);
+      restore().catch((err) => console.error(say('con.restoreFailed', { msg: localize(config.lang, errorText(err)) })));
       if (config.open) openBrowser(url);
     });
     server.on('error', async (err) => {
       if (err.code === 'EADDRINUSE' && await alreadyRunning(port)) {
-        console.log(`Rufname läuft schon: ${url}`);
+        console.log(t(config.lang, 'con.already', { url }));
         if (config.open) openBrowser(url);
       } else if (err.code === 'EADDRINUSE' && triesLeft > 0) {
         listen(port + 10, triesLeft - 1);
       } else {
-        console.error(err.code === 'EADDRINUSE' ? `Port ${port} ist belegt. Starte mit einem anderen, z. B.: PORT=3050 npm start` : err.message);
+        console.error(err.code === 'EADDRINUSE' ? t(config.lang, 'con.portBusy', { port }) : err.message);
         process.exitCode = 1;
       }
     });

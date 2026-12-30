@@ -1,7 +1,7 @@
 {
   "name": "rufname",
-  "version": "1.1.0",
-  "description": "Lokale Web-App zum Umbenennen und Sortieren von Alexa-Smart-Home-Geräten",
+  "version": "1.2.0",
+  "description": "Rename Alexa smart home devices, sort them into rooms and change their type in bulk – locally in your browser (English / Deutsch)",
   "type": "module",
   "main": "server.js",
   "scripts": {

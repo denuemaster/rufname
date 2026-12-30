@@ -1,6 +1,9 @@
 /** Reine Logik ohne Browser- oder Node-Bezug, damit Oberfläche, Server und Tests dasselbe rechnen. */
+import { LANGS, MESSAGES, t, typeLabel } from './i18n.js';
 
-export const NO_ROOM = '(kein Raum)';
+export { typeLabel };
+/** Ein Wort in allen Sprachen, damit eine CSV aus der einen Sprache auch in der anderen gelesen wird. */
+const anyLang = (key) => LANGS.map((lang) => MESSAGES[lang][key]);
 const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' });
 export const compare = (a, b) => collator.compare(a, b);
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -11,22 +14,6 @@ export const CHANGEABLE_TYPES = [
   'COFFEE_MAKER', 'CHARGER', 'FIREPLACE', 'FOUNTAIN', 'CHRISTMAS_TREE',
 ];
 export const canChangeType = (device) => !device.isEcho && !device.echo && [...CHANGEABLE_TYPES, 'OTHER'].includes(device.category);
-
-const TYPES = {
-  LIGHT: 'Licht', SMARTPLUG: 'Steckdose', SWITCH: 'Schalter', THERMOSTAT: 'Heizung', SMARTLOCK: 'Schloss',
-  INTERIOR_BLIND: 'Rollo', EXTERIOR_BLIND: 'Rollladen', CURTAIN: 'Vorhang', SCENE_TRIGGER: 'Szene', ACTIVITY_TRIGGER: 'Szene',
-  CONTACT_SENSOR: 'Kontaktsensor', MOTION_SENSOR: 'Bewegungsmelder', TEMPERATURE_SENSOR: 'Temperatursensor',
-  CAMERA: 'Kamera', DOORBELL: 'Türklingel', FAN: 'Ventilator', TV: 'Fernseher', SPEAKER: 'Lautsprecher',
-  GARAGE_DOOR: 'Garagentor', DOOR: 'Tür', VACUUM_CLEANER: 'Saugroboter', AIR_PURIFIER: 'Luftreiniger',
-  AIR_CONDITIONER: 'Klimaanlage', AIR_QUALITY_MONITOR: 'Luftsensor', HEATER: 'Heizgerät', COMPUTER: 'Computer', COFFEE_MAKER: 'Kaffeemaschine',
-  CHARGER: 'Ladegerät', FIREPLACE: 'Kamin', FOUNTAIN: 'Brunnen', CHRISTMAS_TREE: 'Weihnachtsbaum', HUB: 'Bridge', SMOKE_SENSOR: 'Rauchmelder', SMOKE_DETECTOR: 'Rauchmelder', PRINTER: 'Drucker', SECURITY_PANEL: 'Alarmanlage',
-  ALEXA_VOICE_ENABLED: 'Echo', STREAMING_DEVICE: 'Streaming', GAME_CONSOLE: 'Spielkonsole', OTHER: 'Sonstiges',
-};
-export function typeLabel(device) {
-  if (device.isEcho) return 'Echo';
-  const c = device.category || 'OTHER';
-  return TYPES[c] || c.charAt(0) + c.slice(1).toLowerCase().replace(/_/g, ' ');
-}
 
 /** Gruppen-Mitgliedschaften je Gerät: Map(deviceId → [Gruppe]). */
 export function roomsByDevice(groups) {
@@ -72,7 +59,6 @@ export function speakableSuggestion(name) {
 }
 
 // --- CSV --------------------------------------------------------------------
-const HEAD = ['ID', 'Aktueller Name', 'Neuer Name', 'Typ', 'Neuer Typ', 'Hersteller', 'Aktueller Raum', 'Neuer Raum', 'Verlässt'];
 
 // Excel führt Zellen, die so beginnen, als Formel aus.
 const guard = (s) => (/^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
@@ -82,19 +68,20 @@ const cell = (value) => {
   return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-export function devicesToCsv(devices, groups, edits = new Map()) {
+export function devicesToCsv(devices, groups, edits = new Map(), lang = 'de') {
+  const label = (d) => typeLabel(d, lang);
   const rooms = roomsByDevice(groups);
   const nameOf = (id) => groups.find((g) => g.id === id)?.name || '';
   const lines = devices.map((d) => {
     const current = rooms.get(d.id) || [];
     const edit = edits.get(d.id) || {};
     let room = current.length === 1 ? current[0].name : '';
-    if (edit.room === 'none') room = NO_ROOM;
+    if (edit.room === 'none') room = t(lang, 'csv.noRoom');
     else if (edit.room) room = edit.room.startsWith('id:') ? nameOf(edit.room.slice(3)) : edit.room.slice(4);
-    const leave = { all: 'alle', none: 'keinen' }[edit.leave] || (edit.leave ? nameOf(edit.leave) : '');
-    return [d.id, d.name, edit.name ?? d.name, typeLabel(d), canChangeType(d) ? typeLabel(edit.type ? { category: edit.type } : d) : '', d.manufacturer, current.map((g) => g.name).join(' | '), room, leave];
+    const leave = { all: t(lang, 'csv.all'), none: t(lang, 'csv.none') }[edit.leave] || (edit.leave ? nameOf(edit.leave) : '');
+    return [d.id, d.name, edit.name ?? d.name, label(d), canChangeType(d) ? label(edit.type ? { category: edit.type } : d) : '', d.manufacturer, current.map((g) => g.name).join(' | '), room, leave];
   });
-  return `\ufeff${[HEAD, ...lines].map((row) => row.map(cell).join(';')).join('\r\n')}\r\n`;
+  return `\ufeff${[t(lang, 'csv.columns'), ...lines].map((row) => row.map(cell).join(';')).join('\r\n')}\r\n`;
 }
 
 export function parseCsv(input) {
@@ -121,15 +108,18 @@ export function parseCsv(input) {
 }
 
 /** Überträgt eine CSV auf die Geräteliste. Schickt nichts an Alexa, liefert nur Bearbeitungen. */
-export function importCsv(text, devices, groups) {
+export function importCsv(text, devices, groups, lang = 'de') {
+  const say = (key, params) => t(lang, key, params);
+  // Spaltennamen beider Sprachen, damit eine deutsche CSV auch in der englischen Oberfläche passt.
+  const col = (i) => anyLang('csv.columns').map((names) => names[i]);
   const [head = [], ...rows] = parseCsv(text);
-  const column = (...names) => head.findIndex((h) => names.some((n) => same(h, n)));
+  const column = (...names) => head.findIndex((h) => names.flat().some((n) => same(h, n)));
   const at = {
-    id: column('ID'), old: column('Aktueller Name', 'Name'), name: column('Neuer Name'),
-    type: column('Neuer Typ'), room: column('Neuer Raum', 'Neue Gruppe'), leave: column('Verlässt'),
+    id: column(col(0)), old: column(col(1), 'Name'), name: column(col(2)),
+    type: column(col(4)), room: column(col(7), 'Neue Gruppe', 'New group'), leave: column(col(8)),
   };
-  if (at.id < 0 && at.old < 0) throw new Error('In der ersten Zeile fehlt die Spalte „ID“ oder „Aktueller Name“. Nimm am besten einen Export als Vorlage.');
-  if (at.name < 0 && at.room < 0 && at.type < 0) throw new Error('In der ersten Zeile fehlt eine Spalte mit Änderungen: „Neuer Name“, „Neuer Typ“ oder „Neuer Raum“.');
+  if (at.id < 0 && at.old < 0) throw new Error(say('csv.missingId'));
+  if (at.name < 0 && at.room < 0 && at.type < 0) throw new Error(say('csv.missingChange'));
 
   const rooms = roomsByDevice(groups);
   const byId = new Map(devices.map((d) => [d.id, d]));
@@ -146,28 +136,29 @@ export function importCsv(text, devices, groups) {
     let device = byId.get(get(at.id));
     if (!device && old) {
       const hits = devices.filter((d) => same(d.name, old));
-      if (hits.length > 1) { problems.push(`Zeile ${line}: „${old}“ gibt es mehrfach, ohne ID nicht eindeutig.`); return; }
+      if (hits.length > 1) { problems.push(say('csv.ambiguous', { line, name: old })); return; }
       [device] = hits;
     }
-    if (!device) { problems.push(`Zeile ${line}: Gerät „${old || get(at.id)}“ nicht gefunden.`); return; }
-    if (seen.has(device.id)) { problems.push(`Zeile ${line}: „${device.name}“ steht doppelt in der Datei, die erste Zeile gilt.`); return; }
+    if (!device) { problems.push(say('csv.notFound', { line, name: old || get(at.id) })); return; }
+    if (seen.has(device.id)) { problems.push(say('csv.duplicate', { line, name: device.name })); return; }
     seen.add(device.id);
 
     const current = rooms.get(device.id) || [];
     const edit = {};
     const name = get(at.name);
-    if (name.length > 100) problems.push(`Zeile ${line}: Der neue Name ist länger als 100 Zeichen.`);
+    if (name.length > 100) problems.push(say('csv.tooLong', { line }));
     else if (name && name !== device.name) edit.name = name;
 
     const type = get(at.type);
-    if (type && !same(type, typeLabel(device))) {
-      const option = CHANGEABLE_TYPES.find((t) => same(typeLabel({ category: t }), type));
+    const isType = (category) => LANGS.some((l) => same(typeLabel({ ...device, category }, l), type));
+    if (type && !isType(device.category)) {
+      const option = CHANGEABLE_TYPES.find((c) => isType(c));
       if (option && canChangeType(device)) edit.type = option;
-      else problems.push(`Zeile ${line}: „${device.name}“ kann nicht zum Typ „${type}“ werden.`);
+      else problems.push(say('csv.badType', { line, name: device.name, type }));
     }
 
     const room = get(at.room);
-    if (same(room, NO_ROOM)) edit.room = 'none';
+    if (anyLang('csv.noRoom').some((w) => same(room, w))) edit.room = 'none';
     else if (room) {
       const group = findRoom(room);
       if (group) edit.room = `id:${group.id}`;
@@ -177,12 +168,12 @@ export function importCsv(text, devices, groups) {
         edit.room = `new:${newRooms.get(key)}`;
       }
       const leave = get(at.leave);
-      if (same(leave, 'alle')) edit.leave = 'all';
-      else if (same(leave, 'keinen')) edit.leave = 'none';
+      if (anyLang('csv.all').some((w) => same(leave, w))) edit.leave = 'all';
+      else if (anyLang('csv.none').some((w) => same(leave, w))) edit.leave = 'none';
       else if (leave) {
         const from = current.find((g) => same(g.name, leave));
         if (from) edit.leave = from.id;
-        else problems.push(`Zeile ${line}: „${device.name}“ ist nicht im Raum „${leave}“, die Spalte „Verlässt“ wird ignoriert.`);
+        else problems.push(say('csv.notInRoom', { line, name: device.name, room: leave }));
       }
     }
     const change = planChange(device, edit, current);
